@@ -1,8 +1,10 @@
 .direnv/
-
 .env
-
-mail/
-config/
-
+/mail/
+/config/
+/data/
+*.db
+*.db-wal
+*.db-shm
+voyage-api
 tests/hurl/.env

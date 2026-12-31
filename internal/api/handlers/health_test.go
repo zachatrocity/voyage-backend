@@ -5,37 +5,32 @@ import (
 	"testing"
 
 	"github.com/zachatrocity/voyage/internal/api/handlers"
+	"github.com/zachatrocity/voyage/internal/store"
 	"github.com/zachatrocity/voyage/internal/testutil"
 )
 
+func openTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open(:memory:): %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
 func TestHealthCheck(t *testing.T) {
-	tests := []struct {
-		name       string
-		wantStatus int
-		wantKeys   map[string]string
-	}{
-		{
-			name:       "returns 200 with status up",
-			wantStatus: http.StatusOK,
-			wantKeys: map[string]string{
-				"status":  "up",
-				"version": "0.1.0",
-			},
-		},
-	}
+	s := openTestStore(t)
+	h := handlers.NewEmailHandler(s)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			e := testutil.NewTestEcho()
-			e.GET("/health", handlers.HealthCheck)
+	e := testutil.NewTestEcho()
+	e.GET("/health", h.HealthCheck)
 
-			req, rec := testutil.NewRequest(http.MethodGet, "/health", nil)
-			e.ServeHTTP(rec, req)
+	req, rec := testutil.NewRequest(http.MethodGet, "/health", nil)
+	e.ServeHTTP(rec, req)
 
-			testutil.AssertStatus(t, rec, tt.wantStatus)
-			for key, val := range tt.wantKeys {
-				testutil.AssertJSONKey(t, rec, key, val)
-			}
-		})
-	}
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	testutil.AssertJSONKey(t, rec, "status", "up")
+	testutil.AssertJSONKey(t, rec, "database", "ok")
+	testutil.AssertJSONKey(t, rec, "version", "0.1.0")
 }

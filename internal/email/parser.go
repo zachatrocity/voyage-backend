@@ -1,6 +1,7 @@
 package email
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"html"
@@ -12,39 +13,152 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/microcosm-cc/bluemonday"
+	"golang.org/x/text/encoding/ianaindex"
 )
 
 var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
+
+// ParsedMessage holds normalized headers and extracted bodies from an RFC822 message.
+type ParsedMessage struct {
+	MessageID   string
+	ThreadID    string
+	Date        time.Time
+	From        string
+	Subject     string
+	BodyPreview string
+	BodyText    string
+	BodyHTML    string
+}
+
+// ParseRawMessage parses an RFC822 email payload in memory.
+func ParseRawMessage(raw []byte, previewLen int) ParsedMessage {
+	if previewLen <= 0 {
+		previewLen = 300
+	}
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		text := cleanText(string(raw))
+		return ParsedMessage{
+			BodyPreview: truncate(text, previewLen),
+			BodyText:    text,
+		}
+	}
+
+	msgID := NormalizeMessageID(msg.Header.Get("Message-ID"))
+	threadID := deriveThreadID(msg.Header, msgID)
+	from := decodeHeader(msg.Header.Get("From"))
+	subject := decodeHeader(msg.Header.Get("Subject"))
+
+	var date time.Time
+	if rawDate := strings.TrimSpace(msg.Header.Get("Date")); rawDate != "" {
+		if parsed, err := mail.ParseDate(rawDate); err == nil {
+			date = parsed.UTC()
+		}
+	}
+
+	htmlBody, plainBody := extractBodiesFromMessage(msg)
+
+	bodyText := plainBody
+	if strings.TrimSpace(bodyText) == "" && strings.TrimSpace(htmlBody) != "" {
+		bodyText = stripHTML(htmlBody)
+	}
+	bodyText = cleanText(bodyText)
+
+	var sanitizedHTML string
+	if strings.TrimSpace(htmlBody) != "" {
+		sanitizedHTML = sanitizeHTML(htmlBody)
+	} else if strings.TrimSpace(plainBody) != "" {
+		sanitizedHTML = plainTextToHTML(cleanText(plainBody))
+	}
+
+	return ParsedMessage{
+		MessageID:   msgID,
+		ThreadID:    threadID,
+		Date:        date,
+		From:        from,
+		Subject:     subject,
+		BodyPreview: truncate(bodyText, previewLen),
+		BodyText:    bodyText,
+		BodyHTML:    sanitizedHTML,
+	}
+}
+
+// NormalizeMessageID strips surrounding angle brackets and whitespace from a Message-ID.
+func NormalizeMessageID(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "<")
+	s = strings.TrimSuffix(s, ">")
+	return strings.TrimSpace(s)
+}
+
+func deriveThreadID(h mail.Header, fallbackMsgID string) string {
+	if refs := strings.Fields(h.Get("References")); len(refs) > 0 {
+		if root := NormalizeMessageID(refs[0]); root != "" {
+			return root
+		}
+	}
+	if inReplyTo := NormalizeMessageID(h.Get("In-Reply-To")); inReplyTo != "" {
+		return inReplyTo
+	}
+	return fallbackMsgID
+}
+
+func decodeHeader(val string) string {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return ""
+	}
+	dec := &mime.WordDecoder{
+		CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
+			enc, err := ianaindex.MIME.Encoding(charset)
+			if err != nil || enc == nil {
+				return input, nil
+			}
+			return enc.NewDecoder().Reader(input), nil
+		},
+	}
+	decoded, err := dec.DecodeHeader(val)
+	if err != nil {
+		return val
+	}
+	return strings.TrimSpace(decoded)
+}
 
 // ExtractBodyPreview reads the .eml file at filename, parses MIME,
 // extracts plain text (fallback to HTML with tags stripped), truncates to maxLen chars.
 // Returns empty string (not error) if parsing fails.
 func ExtractBodyPreview(filename string, maxLen int) string {
-	return truncate(extractBodyText(filename), maxLen)
+	raw, err := os.ReadFile(filename)
+	if err != nil {
+		return ""
+	}
+	return ParseRawMessage(raw, maxLen).BodyPreview
 }
 
 // ExtractBodyFull reads the .eml file and returns the full normalized body text.
 // Returns empty string (not error) if parsing fails.
 func ExtractBodyFull(filename string) string {
-	return extractBodyText(filename)
+	raw, err := os.ReadFile(filename)
+	if err != nil {
+		return ""
+	}
+	return ParseRawMessage(raw, 300).BodyText
 }
 
 // ExtractBodyHTML reads the .eml file and returns sanitized HTML suitable for rendering.
 // Returns empty string if no HTML content is available.
 func ExtractBodyHTML(filename string) string {
-	f, err := os.Open(filename)
+	raw, err := os.ReadFile(filename)
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
+	return ParseRawMessage(raw, 300).BodyHTML
+}
 
-	msg, err := mail.ReadMessage(f)
-	if err != nil {
-		return ""
-	}
-
+func extractBodiesFromMessage(msg *mail.Message) (htmlBody string, plainBody string) {
 	contentType := msg.Header.Get("Content-Type")
 	if contentType == "" {
 		contentType = "text/plain"
@@ -53,75 +167,18 @@ func ExtractBodyHTML(filename string) string {
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		body, _ := io.ReadAll(msg.Body)
-		return plainTextToHTML(cleanText(string(body)))
+		return "", string(body)
 	}
 
-	var htmlBody, plainBody string
 	if strings.HasPrefix(mediaType, "multipart/") {
-		htmlBody, plainBody = extractMultipartBodies(msg.Body, params["boundary"])
-	} else {
-		decoded := decodeBody(msg.Body, msg.Header.Get("Content-Transfer-Encoding"))
-		if strings.HasPrefix(mediaType, "text/html") {
-			htmlBody = decoded
-		} else {
-			plainBody = decoded
-		}
+		return extractMultipartBodies(msg.Body, params["boundary"])
 	}
 
-	if strings.TrimSpace(htmlBody) != "" {
-		return sanitizeHTML(htmlBody)
+	decoded := decodeBody(msg.Body, msg.Header.Get("Content-Transfer-Encoding"), params["charset"])
+	if strings.HasPrefix(mediaType, "text/html") {
+		return decoded, ""
 	}
-	if strings.TrimSpace(plainBody) != "" {
-		return plainTextToHTML(cleanText(plainBody))
-	}
-	return ""
-}
-
-func extractBodyText(filename string) string {
-	f, err := os.Open(filename)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	msg, err := mail.ReadMessage(f)
-	if err != nil {
-		return ""
-	}
-
-	contentType := msg.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "text/plain"
-	}
-
-	mediaType, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		// Try reading body as plain text
-		body, _ := io.ReadAll(msg.Body)
-		return cleanText(string(body))
-	}
-
-	var text string
-	if strings.HasPrefix(mediaType, "multipart/") {
-		text = extractFromMultipart(msg.Body, params["boundary"])
-	} else {
-		decoded := decodeBody(msg.Body, msg.Header.Get("Content-Transfer-Encoding"))
-		if strings.HasPrefix(mediaType, "text/html") {
-			text = stripHTML(decoded)
-		} else {
-			text = decoded
-		}
-	}
-
-	return cleanText(text)
-}
-
-func extractFromMultipart(r io.Reader, boundary string) string {
-	htmlText, plainText := extractMultipartBodies(r, boundary)
-	if plainText != "" {
-		return plainText
-	}
-	return stripHTML(htmlText)
+	return "", decoded
 }
 
 func extractMultipartBodies(r io.Reader, boundary string) (htmlText string, plainText string) {
@@ -135,6 +192,11 @@ func extractMultipartBodies(r io.Reader, boundary string) (htmlText string, plai
 		part, err := mr.NextPart()
 		if err != nil {
 			break
+		}
+
+		// Skip attachments so we don't accidentally pull attached text/html files.
+		if disp := strings.ToLower(part.Header.Get("Content-Disposition")); strings.HasPrefix(strings.TrimSpace(disp), "attachment") {
+			continue
 		}
 
 		ct := part.Header.Get("Content-Type")
@@ -157,7 +219,7 @@ func extractMultipartBodies(r io.Reader, boundary string) (htmlText string, plai
 			continue
 		}
 
-		decoded := decodeBody(part, part.Header.Get("Content-Transfer-Encoding"))
+		decoded := decodeBody(part, part.Header.Get("Content-Transfer-Encoding"), params["charset"])
 
 		if mediaType == "text/plain" && plainText == "" {
 			plainText = decoded
@@ -169,27 +231,26 @@ func extractMultipartBodies(r io.Reader, boundary string) (htmlText string, plai
 	return htmlText, plainText
 }
 
-func decodeBody(r io.Reader, encoding string) string {
+func decodeBody(r io.Reader, encoding string, charset string) string {
+	var reader io.Reader = r
 	switch strings.ToLower(strings.TrimSpace(encoding)) {
 	case "base64":
-		decoded, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, r))
-		if err != nil {
-			return ""
-		}
-		return string(decoded)
+		reader = base64.NewDecoder(base64.StdEncoding, r)
 	case "quoted-printable":
-		decoded, err := io.ReadAll(quotedprintable.NewReader(r))
-		if err != nil {
-			return ""
-		}
-		return string(decoded)
-	default:
-		data, err := io.ReadAll(r)
-		if err != nil {
-			return ""
-		}
-		return string(data)
+		reader = quotedprintable.NewReader(r)
 	}
+
+	if cs := strings.TrimSpace(charset); cs != "" && !strings.EqualFold(cs, "utf-8") && !strings.EqualFold(cs, "us-ascii") {
+		if enc, err := ianaindex.MIME.Encoding(cs); err == nil && enc != nil {
+			reader = enc.NewDecoder().Reader(reader)
+		}
+	}
+
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }
 
 func stripHTML(s string) string {
@@ -200,13 +261,8 @@ func stripHTML(s string) string {
 	s = reScript.ReplaceAllString(s, "")
 	// Remove tags
 	s = htmlTagRe.ReplaceAllString(s, " ")
-	// Decode common entities
-	s = strings.ReplaceAll(s, "&amp;", "&")
-	s = strings.ReplaceAll(s, "&lt;", "<")
-	s = strings.ReplaceAll(s, "&gt;", ">")
-	s = strings.ReplaceAll(s, "&quot;", `"`)
-	s = strings.ReplaceAll(s, "&#39;", "'")
-	s = strings.ReplaceAll(s, "&nbsp;", " ")
+	// Decode HTML entities
+	s = html.UnescapeString(s)
 	return s
 }
 

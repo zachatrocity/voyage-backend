@@ -5,17 +5,17 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v4"
-	"github.com/zachatrocity/voyage/internal/trips"
+	"github.com/zachatrocity/voyage/internal/store"
 )
 
-// TripHandler holds trip-related HTTP handlers.
+// TripHandler holds trip-related HTTP handlers backed by SQLite.
 type TripHandler struct {
-	svc *trips.Service
+	store *store.Store
 }
 
-// NewTripHandler creates a TripHandler backed by the given service.
-func NewTripHandler(svc *trips.Service) *TripHandler {
-	return &TripHandler{svc: svc}
+// NewTripHandler creates a TripHandler backed by the given store.
+func NewTripHandler(s *store.Store) *TripHandler {
+	return &TripHandler{store: s}
 }
 
 // tripResponse is the JSON shape returned for a single trip.
@@ -28,20 +28,20 @@ type tripResponse struct {
 	CreatedAt      string `json:"created_at"`
 }
 
-func toTripResponse(t *trips.Trip) tripResponse {
+func toTripResponse(t *store.TripRecord) tripResponse {
 	return tripResponse{
 		ID:             t.ID,
 		Name:           t.Name,
 		DateRange:      t.DateRange,
-		EmailCount:     0,
-		ConfirmedCount: 0,
-		CreatedAt:      t.CreatedAt.Format("2006-01-02T15:04:05Z"),
+		EmailCount:     t.EmailCount,
+		ConfirmedCount: t.ConfirmedCount,
+		CreatedAt:      t.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 	}
 }
 
 // ListTrips godoc
 // @Summary List all trips
-// @Description Get a list of all trips
+// @Description Get a list of all trips with live email counts
 // @Tags trips
 // @Accept json
 // @Produce json
@@ -49,7 +49,7 @@ func toTripResponse(t *trips.Trip) tripResponse {
 // @Failure 500 {object} map[string]string
 // @Router /trips [get]
 func (h *TripHandler) ListTrips(c echo.Context) error {
-	list, err := h.svc.ListTrips()
+	list, err := h.store.ListTrips(c.Request().Context())
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{
 			"error": "Failed to list trips: " + err.Error(),
@@ -95,10 +95,15 @@ func (h *TripHandler) CreateTrip(c echo.Context) error {
 		})
 	}
 
-	t, err := h.svc.CreateTrip(req.Name, req.DateRange)
+	t, err := h.store.CreateTrip(c.Request().Context(), req.Name, req.DateRange)
 	if err != nil {
 		if strings.Contains(err.Error(), "already exists") {
 			return c.JSON(http.StatusConflict, map[string]string{
+				"error": err.Error(),
+			})
+		}
+		if strings.Contains(err.Error(), "invalid trip name") {
+			return c.JSON(http.StatusBadRequest, map[string]string{
 				"error": err.Error(),
 			})
 		}
@@ -129,13 +134,12 @@ func (h *TripHandler) DeleteTrip(c echo.Context) error {
 		})
 	}
 
-	if _, err := h.svc.GetTrip(id); err != nil {
-		return c.JSON(http.StatusNotFound, map[string]string{
-			"error": "trip not found",
-		})
-	}
-
-	if err := h.svc.DeleteTrip(id); err != nil {
+	if err := h.store.DeleteTrip(c.Request().Context(), id); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			return c.JSON(http.StatusNotFound, map[string]string{
+				"error": "trip not found",
+			})
+		}
 		return c.JSON(http.StatusInternalServerError, map[string]string{
 			"error": "Failed to delete trip: " + err.Error(),
 		})

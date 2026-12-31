@@ -1,0 +1,24 @@
+# Example multi-account IMAP configuration for Voyage
+# Set VOYAGE_IMAP_ACCOUNTS_FILE=/path/to/accounts.yaml
+accounts:
+  - id: gmail-personal
+    host: imap.gmail.com
+    port: 993
+    username: you@gmail.com
+    password_env: GMAIL_APP_PASSWORD
+    # Or use password_file: /run/secrets/gmail_app_password
+    folders:
+      - "[Gmail]/All Mail"
+    lookback_days: 365
+    max_messages: 500
+
+  - id: purelymail
+    host: imap.purelymail.com
+    port: 993
+    username: you@yourdomain.com
+    password_env: PURELYMAIL_APP_PASSWORD
+    folders:
+      - INBOX
+      - Archive
+    lookback_days: 365
+    max_messages: 500
