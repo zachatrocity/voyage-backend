@@ -66,6 +66,38 @@ definitions:
       name:
         type: string
     type: object
+  handlers.syncStatusResponse:
+    properties:
+      accounts:
+        items:
+          $ref: '#/definitions/imap.AccountStatus'
+        type: array
+      enabled:
+        type: boolean
+      folders:
+        items:
+          $ref: '#/definitions/store.SyncState'
+        type: array
+      last_completed_at:
+        type: string
+      last_error:
+        type: string
+      last_started_at:
+        type: string
+      running:
+        type: boolean
+      total_emails:
+        type: integer
+    type: object
+  handlers.triggerSyncResponse:
+    properties:
+      message:
+        type: string
+      started:
+        type: boolean
+      status:
+        $ref: '#/definitions/imap.SyncStatus'
+    type: object
   handlers.tripEmailsResponse:
     properties:
       emails:
@@ -91,7 +123,39 @@ definitions:
       name:
         type: string
     type: object
-  notmuch.EmailContentResponse:
+  imap.AccountStatus:
+    properties:
+      account_id:
+        type: string
+      folders:
+        items:
+          type: string
+        type: array
+      last_error:
+        type: string
+      last_sync_at:
+        type: string
+      messages_synced:
+        type: integer
+    type: object
+  imap.SyncStatus:
+    properties:
+      accounts:
+        items:
+          $ref: '#/definitions/imap.AccountStatus'
+        type: array
+      enabled:
+        type: boolean
+      last_completed_at:
+        type: string
+      last_error:
+        type: string
+      last_started_at:
+        type: string
+      running:
+        type: boolean
+    type: object
+  store.EmailContentResponse:
     properties:
       body:
         type: string
@@ -100,61 +164,66 @@ definitions:
       message_id:
         type: string
     type: object
-  notmuch.EmailResult:
-    description: Email search result
+  store.EmailResult:
     properties:
       body_preview:
         type: string
       category:
         type: string
       date:
-        example: "2023-01-01T12:00:00Z"
         type: string
       filename:
-        example: /path/to/email.eml
         type: string
       from:
-        example: sender@example.com
         type: string
       message_id:
-        example: <12345@example.com>
         type: string
       subject:
-        example: Flight Confirmation
         type: string
       tags:
-        example:
-        - travel
-        - flight
         items:
           type: string
         type: array
       thread_id:
-        example: thread123
         type: string
       trip_id:
         type: string
     type: object
-  notmuch.SearchResults:
-    description: Search results containing matching emails
+  store.SearchResults:
     properties:
       count:
-        example: 42
         type: integer
       query:
-        example: subject:flight
         type: string
       results:
         items:
-          $ref: '#/definitions/notmuch.EmailResult'
+          $ref: '#/definitions/store.EmailResult'
         type: array
+    type: object
+  store.SyncState:
+    properties:
+      account_id:
+        type: string
+      folder:
+        type: string
+      last_error:
+        type: string
+      last_sync_at:
+        type: string
+      last_uid:
+        type: integer
+      synced_count:
+        type: integer
+      uid_validity:
+        type: integer
     type: object
 host: localhost:8181
 info:
   contact:
     email: support@example.com
     name: API Support
-  description: A self-hosted travel plan aggregator that searches through emails
+  description: A self-hosted travel plan aggregator backed by SQLite FTS5 and built-in
+    IMAP sync
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -181,8 +250,8 @@ paths:
     put:
       consumes:
       - application/json
-      description: Replaces the classifier configuration. Validates input and persists
-        to YAML file.
+      description: Replaces the classifier configuration, persists to YAML, and reclassifies
+        stored emails.
       parameters:
       - description: Classifier config
         in: body
@@ -215,8 +284,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Restores the built-in default classifier configuration and persists
-        it to the YAML file.
+      description: Restores the built-in default classifier configuration, persists
+        to YAML, and reclassifies stored emails.
       produces:
       - application/json
       responses:
@@ -239,7 +308,7 @@ paths:
       - application/json
       description: Retrieve a single email by its message ID
       parameters:
-      - description: Thread ID
+      - description: Message ID
         in: path
         name: id
         required: true
@@ -250,7 +319,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/notmuch.EmailResult'
+            $ref: '#/definitions/store.EmailResult'
         "400":
           description: Bad Request
           schema:
@@ -276,7 +345,8 @@ paths:
     get:
       consumes:
       - application/json
-      description: Retrieve full normalized email body by message ID
+      description: Retrieve full normalized email body and sanitized HTML by message
+        ID
       parameters:
       - description: Message ID
         in: path
@@ -289,7 +359,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/notmuch.EmailContentResponse'
+            $ref: '#/definitions/store.EmailContentResponse'
         "400":
           description: Bad Request
           schema:
@@ -333,7 +403,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/notmuch.EmailResult'
+            $ref: '#/definitions/store.EmailResult'
         "400":
           description: Bad Request
           schema:
@@ -359,8 +429,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Remove any existing trip:* tags and apply trip:{tripId} to the
-        email
+      description: Replace any existing trip association on the email and link it
+        to tripId
       parameters:
       - description: Email message ID
         in: path
@@ -379,6 +449,12 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/handlers.associateTripEmailResponse'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
         "404":
           description: Not Found
           schema:
@@ -395,11 +471,39 @@ paths:
       tags:
       - email
       - trips
+  /emails/travel:
+    get:
+      consumes:
+      - application/json
+      description: Retrieve emails classified into a travel category (non-other),
+        newest first
+      parameters:
+      - default: "50"
+        description: Result limit
+        in: query
+        name: limit
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/store.SearchResults'
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: List travel emails
+      tags:
+      - email
   /health:
     get:
       consumes:
       - application/json
-      description: Get the health status of the API and database connection
+      description: Get the health status of the API and SQLite database connection
       produces:
       - application/json
       responses:
@@ -415,7 +519,8 @@ paths:
     get:
       consumes:
       - application/json
-      description: Search for emails using notmuch query
+      description: Search for emails using full-text and structured filters (tag:,
+        from:, subject:, category:, OR, *)
       parameters:
       - description: Search query
         in: query
@@ -438,7 +543,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/notmuch.SearchResults'
+            $ref: '#/definitions/store.SearchResults'
         "400":
           description: Bad Request
           schema:
@@ -454,11 +559,48 @@ paths:
       summary: Search emails
       tags:
       - search
+  /sync:
+    post:
+      description: Triggers an asynchronous IMAP sync across configured accounts
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.triggerSyncResponse'
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/handlers.triggerSyncResponse'
+      summary: Trigger mail sync
+      tags:
+      - sync
+  /sync/status:
+    get:
+      description: Returns live IMAP sync worker status, per-folder cursors, and stored
+        email count
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.syncStatusResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get mail sync status
+      tags:
+      - sync
   /trips:
     get:
       consumes:
       - application/json
-      description: Get a list of all trips
+      description: Get a list of all trips with live email counts
       produces:
       - application/json
       responses:
@@ -553,7 +695,7 @@ paths:
     get:
       consumes:
       - application/json
-      description: Get all emails tagged with a specific trip, sorted chronologically
+      description: Get all emails associated with a specific trip, sorted chronologically
       parameters:
       - description: Trip ID
         in: path

@@ -2,209 +2,118 @@
 
 # ✉️ Voyage Backend ✈️
 
-**Self-hosted travel email aggregator — your mail, your server, no cloud.**
+**Self-hosted travel email aggregator — single pure-Go binary, SQLite FTS5, built-in IMAP sync.**
 
 </div>
 
 ## What it does
 
-Voyage indexes your local email via [notmuch](https://notmuchmail.org/) and exposes a REST API that the Voyage app uses to surface travel confirmations, organize them into trips, and build itineraries — all without touching a third-party service.
+Voyage syncs your email directly over IMAP (Gmail, Purelymail, Fastmail, or any IMAP server), indexes messages in a local SQLite database with FTS5 full-text search, classifies travel confirmations, and exposes a REST API for the Voyage app — with zero CGo dependencies and no third-party cloud.
 
 ## Requirements
 
-- **notmuch** configured and indexing your mail
-- **mbsync** (or any IMAP sync tool) pulling mail into a local Maildir
-- **Docker** (recommended) or Go 1.23+
+- **Go 1.26+** (single pure-Go binary, `CGO_ENABLED=0`) or **Docker**
+- An IMAP account (e.g., Gmail App Password, Purelymail, etc.) — or run with `--seed` for local mock data
 
-## Quick Start with Docker Compose
+## Quick Start (Native Go)
 
-1. **Copy the example env file:**
+### With demo data (zero credentials)
+```bash
+go run ./cmd/api --seed
+```
 
+### With real Gmail / IMAP
+```bash
+export VOYAGE_IMAP_HOST=imap.gmail.com
+export VOYAGE_IMAP_USER=you@gmail.com
+export VOYAGE_IMAP_PASSWORD_FILE=/path/to/app-password # or VOYAGE_IMAP_PASSWORD
+export VOYAGE_DB_PATH=./data/voyage.db
+
+go run ./cmd/api
+```
+
+For multiple accounts (e.g., Gmail + Purelymail), copy [examples/accounts.yaml.example](examples/accounts.yaml.example) and set `VOYAGE_IMAP_ACCOUNTS_FILE`.
+
+### With Docker Compose
 ```bash
 cp .env.example .env
+# Edit .env with your IMAP credentials / API key
+docker compose up -d --build
 ```
 
-2. **Edit `.env`** with your paths and a strong API key:
-
-```env
-VOYAGE_API_KEY=change-me-to-a-long-random-secret
-
-VOYAGE_MAIL_DIR=/home/you/.mail
-VOYAGE_NOTMUCH_CONFIG=/home/you/.notmuch-config
-
-# Optional — adjust if needed
-VOYAGE_PORT=8181
-VOYAGE_ALLOWED_ORIGINS=http://localhost:1234
-```
-
-3. **Start the stack:**
-
-```bash
-docker compose up -d
-```
-
-4. **Verify:**
-
-```bash
-curl -H "X-API-Key: change-me-to-a-long-random-secret" http://localhost:8181/api/v1/search?q=confirmation
-```
-
-The `/health` endpoint is always public (no key required):
+Verify:
 ```bash
 curl http://localhost:8181/health
+curl http://localhost:8181/api/v1/sync/status
 ```
+
+Interactive API docs are served at `http://localhost:8181/docs`.
 
 ---
 
-## Docker Compose
-
-```yaml
-services:
-  # Mail sync sidecar — pulls Gmail via mbsync, indexes with notmuch
-  voyage-mail:
-    image: ghcr.io/zachatrocity/voyage-mail:latest
-    volumes:
-      - ./mail:/mail
-      - ./config:/config
-    environment:
-      EMAIL_PASSWORD: "${EMAIL_PASSWORD}"
-    restart: unless-stopped
-
-  # API server
-  voyage-api:
-    image: ghcr.io/zachatrocity/voyage-backend:latest
-    ports:
-      - "8181:8181"
-    volumes:
-      - ./mail:/mail:ro
-      - ./config/notmuch/config:/config/notmuch/config:ro
-      - ./data/trips.json:/app/trips.json
-    environment:
-      VOYAGE_API_KEY: "${VOYAGE_API_KEY}"
-      # Optional when using the default path above; set this only if you use a different in-container path.
-      # VOYAGE_TRIPS_DB: /app/trips.json
-    depends_on:
-      - voyage-mail
-    restart: unless-stopped
-```
-
-### Required `.env` values
-
-| Variable | Description |
-|---|---|
-| `EMAIL_PASSWORD` | Gmail app password for mbsync |
-| `VOYAGE_API_KEY` | API key — generate with `openssl rand -hex 32`. Leave empty to disable auth (trusted local network only). |
-
-> **Required for persistence:** map the trips DB file to a host volume/file (example: `./data/trips.json:/app/trips.json`).
-> If you skip this volume mapping, trip data will reset on container restart/redeploy.
-
-### Optional env vars
+## Configuration
 
 | Variable | Description | Default |
 |---|---|---|
-| `SYNC_FREQUENCY` | How often to sync mail (`15m`, `1h`, etc.) | `15m` |
-| `VOYAGE_PORT` | Port to listen on | `8181` |
-| `VOYAGE_ALLOWED_ORIGINS` | Comma-separated CORS origins (set to your app's IP/Tailscale address) | *(none)* |
-| `VOYAGE_MAIL_DIR` | Path to Maildir inside container | `/mail` |
-| `VOYAGE_NOTMUCH_CONFIG` | Path to notmuch config inside container | `/config/notmuch/config` |
-| `VOYAGE_TRIPS_DB` | Trips persistence file | `./trips.json` |
-| `VOYAGE_CLASSIFIERS` | Email category rules YAML — falls back to built-in defaults if not mounted | `./configs/classifiers.yaml` |
-| `VOYAGE_SYNC_CMD` | Mail sync command | `./scripts/sync-mail.sh` |
+| `VOYAGE_PORT` | HTTP listen port | `8181` |
+| `VOYAGE_DB_PATH` | SQLite database file path | `./voyage.db` |
+| `VOYAGE_CLASSIFIERS` | Classifier rules YAML file | `./configs/classifiers.yaml` |
+| `VOYAGE_API_KEY` | API key (`X-API-Key` / `Authorization: Bearer`). Empty disables auth. | *(disabled)* |
+| `VOYAGE_ALLOWED_ORIGINS` | Comma-separated CORS origins | `*` |
+| `VOYAGE_SYNC_INTERVAL` | Background IMAP sync cadence | `15m` |
+| `VOYAGE_IMAP_ACCOUNTS_FILE` | Path to multi-account YAML/JSON config | *(none)* |
+| `VOYAGE_IMAP_HOST` | Single-account IMAP host (e.g. `imap.gmail.com`, `imap.purelymail.com`) | *(none)* |
+| `VOYAGE_IMAP_PORT` | Single-account IMAP port | `993` |
+| `VOYAGE_IMAP_USER` | Single-account IMAP username | *(none)* |
+| `VOYAGE_IMAP_PASSWORD` | Single-account IMAP password / app token | *(none)* |
+| `VOYAGE_IMAP_PASSWORD_FILE` | Path to file containing IMAP password | *(none)* |
+| `VOYAGE_IMAP_FOLDERS` | Comma-separated folders to sync | `[Gmail]/All Mail` (Gmail) / `INBOX` |
+| `VOYAGE_IMAP_LOOKBACK_DAYS` | Initial sync lookback window in days | `365` |
+| `VOYAGE_IMAP_MAX_MESSAGES` | Max messages fetched per folder per sync | `500` |
 
-> **Local dev (build from source):** Comment out `image:` and use a `build:` block — `Dockerfile.api` for the API, `Dockerfile` for the mail sidecar.
+CLI flags:
+- `--seed`: populate sample travel emails and trips if the SQLite database is empty.
+- `--sync-once`: run one IMAP sync cycle across all configured accounts and exit.
 
 ---
 
 ## API
 
-All endpoints under `/api/v1` require the `X-API-Key` header when `VOYAGE_API_KEY` is set.
+All endpoints under `/api/v1` require `X-API-Key` (or `Authorization: Bearer`) when `VOYAGE_API_KEY` is set.
 
 ```
-# Auth header
-X-API-Key: your-secret-key
-
-# Search emails (notmuch query)
-GET  /api/v1/search?q=confirmation&limit=50
-
-# Get single email
+# Search & emails
+GET  /api/v1/search?q=<query>&limit=50&sort=newest_first
+GET  /api/v1/emails/travel?limit=50
 GET  /api/v1/email/:id
-
-# Tag email
+GET  /api/v1/email/:id/content
 POST /api/v1/email/:id/tags/:tag
 
-# Trips (coming soon — see issues)
-GET  /api/v1/trips
-POST /api/v1/trips
-POST /api/v1/email/:id/trip/:tripId
-GET  /api/v1/trips/:id/emails
+# Trips
+GET    /api/v1/trips
+POST   /api/v1/trips
+DELETE /api/v1/trips/:id
+GET    /api/v1/trips/:id/emails
+POST   /api/v1/email/:id/trip/:tripId
 
-# Travel discovery
-GET  /api/v1/emails/travel
+# Classifiers (auto-reclassifies stored emails on update/reset)
+GET  /api/v1/classifiers
+PUT  /api/v1/classifiers
+POST /api/v1/classifiers/reset
 
-# Mail sync
+# IMAP Sync
 POST /api/v1/sync
 GET  /api/v1/sync/status
 
-# Always public
+# Public
 GET  /health
 GET  /docs
 ```
-
-Full interactive docs at `http://localhost:8181/docs`.
-
----
-
-## Running without Docker
-
-```bash
-# Set env vars
-export VOYAGE_MAIL_DIR=~/.mail
-export VOYAGE_NOTMUCH_CONFIG=~/.notmuch-config
-export VOYAGE_API_KEY=your-secret
-
-go run ./cmd/api
-```
-
----
-
-## Hurl integration tests (against deployed backend)
-
-These tests are designed to run against a real deployed backend using your own API key.
-
-1. Copy env template:
-
-```bash
-cp tests/hurl/.env.example tests/hurl/.env
-```
-
-2. Edit `tests/hurl/.env` with your real values (`BASE_URL`, `API_KEY`).
-
-3. Run tests:
-
-```bash
-./scripts/run-hurl.sh
-```
-
-What it covers right now:
-- health check
-- search + get email
-- basic tag flow (re-applies an existing tag; low-mutation)
-- negative cases (400/404)
-- optional mutating trip create/associate/list/delete flow (`RUN_MUTATION=1`)
-
-> `tests/hurl/.env` is gitignored so you can safely keep machine-specific/test secrets locally.
-> By default, mutating trip tests are skipped to avoid creating test noise on your live backend.
 
 ---
 
 ## Architecture
 
 ```
-mbsync → local Maildir → notmuch index → voyage-api → Voyage app
+IMAP (Gmail / Purelymail / ...) → go-imap/v2 Syncer → MIME Parser + Classifier → SQLite + FTS5 → Echo API → Voyage App
 ```
-
-No cloud. No OAuth. No third-party APIs. Your email never leaves your machine.
-
----
-
-<div align="center">🤙 built with vibes 🤙</div>

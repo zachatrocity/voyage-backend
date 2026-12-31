@@ -3,24 +3,36 @@ package handlers
 import (
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/labstack/echo/v4"
-	"github.com/zachatrocity/voyage/internal/notmuch"
+	"github.com/zachatrocity/voyage/internal/store"
 )
+
+// EmailHandler holds health and email HTTP handlers backed by SQLite.
+type EmailHandler struct {
+	store *store.Store
+}
+
+// NewEmailHandler creates an EmailHandler backed by the given store.
+func NewEmailHandler(s *store.Store) *EmailHandler {
+	return &EmailHandler{store: s}
+}
 
 // HealthCheck godoc
 // @Summary Health check endpoint
-// @Description Get the health status of the API and database connection
+// @Description Get the health status of the API and SQLite database connection
 // @Tags health
 // @Accept json
 // @Produce json
 // @Success 200 {object} map[string]interface{}
 // @Router /health [get]
-func HealthCheck(c echo.Context) error {
-	// Check if notmuch database is accessible
+func (h *EmailHandler) HealthCheck(c echo.Context) error {
 	dbStatus := "ok"
-	if err := notmuch.CheckDatabaseConnection(); err != nil {
+	if h.store == nil {
+		dbStatus = "error: store not initialized"
+	} else if err := h.store.Ping(c.Request().Context()); err != nil {
 		dbStatus = "error: " + err.Error()
 	}
 
@@ -28,25 +40,24 @@ func HealthCheck(c echo.Context) error {
 		"status":    "up",
 		"database":  dbStatus,
 		"version":   "0.1.0",
-		"timestamp": time.Now().Format(time.RFC3339),
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
 // Search godoc
 // @Summary Search emails
-// @Description Search for emails using notmuch query
+// @Description Search for emails using full-text and structured filters (tag:, from:, subject:, category:, OR, *)
 // @Tags search
 // @Accept json
 // @Produce json
 // @Param q query string true "Search query"
 // @Param limit query string false "Result limit" default(50)
 // @Param sort query string false "Sort order (oldest_first, newest_first)" default(newest_first)
-// @Success 200 {object} notmuch.SearchResults
+// @Success 200 {object} store.SearchResults
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Router /search [get]
-func Search(c echo.Context) error {
-	// Get query parameter
+func (h *EmailHandler) Search(c echo.Context) error {
 	query := c.QueryParam("q")
 	if query == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{
@@ -54,29 +65,53 @@ func Search(c echo.Context) error {
 		})
 	}
 
-	// Get optional limit parameter
-	limit := c.QueryParam("limit")
-	if limit == "" {
-		limit = "50"
+	limit := 50
+	if rawLimit := c.QueryParam("limit"); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			limit = parsed
+		}
 	}
 
-	// Get optional sort parameter
 	sortParam := c.QueryParam("sort")
-	var sortType notmuch.SortType
+	var sortType store.SortType
 	switch sortParam {
 	case "oldest_first":
-		sortType = notmuch.SortOldestFirst
+		sortType = store.SortOldestFirst
 	default:
-		sortType = notmuch.SortNewestFirst // Default to newest first
+		sortType = store.SortNewestFirst
 	}
 
-	// Log the sort parameter for debugging
-	log.Printf("Search request with query: %s, sort param: %s, sort type: %d", query, sortParam, sortType)
+	log.Printf("Search request with query: %s, limit: %d, sort: %s", query, limit, sortParam)
 
-	// Perform search
-	results, err := notmuch.Search(query, limit, sortType)
+	results, err := h.store.SearchEmails(c.Request().Context(), query, limit, sortType)
 	if err != nil {
-		return respondNotmuchError(c, "Failed to search emails", err)
+		return respondStoreError(c, "Failed to search emails", err)
+	}
+
+	return c.JSON(http.StatusOK, results)
+}
+
+// ListTravelEmails godoc
+// @Summary List travel emails
+// @Description Retrieve emails classified into a travel category (non-other), newest first
+// @Tags email
+// @Accept json
+// @Produce json
+// @Param limit query string false "Result limit" default(50)
+// @Success 200 {object} store.SearchResults
+// @Failure 500 {object} map[string]string
+// @Router /emails/travel [get]
+func (h *EmailHandler) ListTravelEmails(c echo.Context) error {
+	limit := 50
+	if rawLimit := c.QueryParam("limit"); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	results, err := h.store.ListTravelEmails(c.Request().Context(), limit)
+	if err != nil {
+		return respondStoreError(c, "Failed to list travel emails", err)
 	}
 
 	return c.JSON(http.StatusOK, results)
@@ -88,15 +123,14 @@ func Search(c echo.Context) error {
 // @Tags email
 // @Accept json
 // @Produce json
-// @Param id path string true "Thread ID"
-// @Success 200 {object} notmuch.EmailResult
+// @Param id path string true "Message ID"
+// @Success 200 {object} store.EmailResult
 // @Failure 400 {object} map[string]string
 // @Failure 404 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Router /email/{id} [get]
-func GetEmail(c echo.Context) error {
-	// Get message ID from URL parameter
-	messageID := c.Param("id")
+func (h *EmailHandler) GetEmail(c echo.Context) error {
+	messageID := decodeMessageIDParam(c.Param("id"))
 	if messageID == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{
 			"error": "Message ID is required",
@@ -108,13 +142,10 @@ func GetEmail(c echo.Context) error {
 		})
 	}
 
-	// Get email details
-	email, err := notmuch.GetEmail(messageID)
+	email, err := h.store.GetEmail(c.Request().Context(), messageID)
 	if err != nil {
-		return respondNotmuchError(c, "Failed to retrieve email", err)
+		return respondStoreError(c, "Failed to retrieve email", err)
 	}
-
-	// Check if email was found
 	if email == nil {
 		return c.JSON(http.StatusNotFound, map[string]string{
 			"error": "Email not found",
@@ -126,18 +157,18 @@ func GetEmail(c echo.Context) error {
 
 // GetEmailContent godoc
 // @Summary Get full email content by ID
-// @Description Retrieve full normalized email body by message ID
+// @Description Retrieve full normalized email body and sanitized HTML by message ID
 // @Tags email
 // @Accept json
 // @Produce json
 // @Param id path string true "Message ID"
-// @Success 200 {object} notmuch.EmailContentResponse
+// @Success 200 {object} store.EmailContentResponse
 // @Failure 400 {object} map[string]string
 // @Failure 404 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Router /email/{id}/content [get]
-func GetEmailContent(c echo.Context) error {
-	messageID := c.Param("id")
+func (h *EmailHandler) GetEmailContent(c echo.Context) error {
+	messageID := decodeMessageIDParam(c.Param("id"))
 	if messageID == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{
 			"error": "Message ID is required",
@@ -149,9 +180,9 @@ func GetEmailContent(c echo.Context) error {
 		})
 	}
 
-	content, err := notmuch.GetEmailContent(messageID)
+	content, err := h.store.GetEmailContent(c.Request().Context(), messageID)
 	if err != nil {
-		return respondNotmuchError(c, "Failed to retrieve email content", err)
+		return respondStoreError(c, "Failed to retrieve email content", err)
 	}
 	if content == nil {
 		return c.JSON(http.StatusNotFound, map[string]string{
@@ -170,14 +201,13 @@ func GetEmailContent(c echo.Context) error {
 // @Produce json
 // @Param id path string true "Message ID"
 // @Param tag path string true "Tag to add"
-// @Success 200 {object} notmuch.EmailResult
+// @Success 200 {object} store.EmailResult
 // @Failure 400 {object} map[string]string
 // @Failure 404 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Router /email/{id}/tags/{tag} [post]
-func TagEmail(c echo.Context) error {
-	// Get message ID from URL parameter
-	messageID := c.Param("id")
+func (h *EmailHandler) TagEmail(c echo.Context) error {
+	messageID := decodeMessageIDParam(c.Param("id"))
 	if messageID == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{
 			"error": "Message ID is required",
@@ -189,7 +219,6 @@ func TagEmail(c echo.Context) error {
 		})
 	}
 
-	// Get message tag from URL parameter
 	tag := c.Param("tag")
 	if tag == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{
@@ -197,11 +226,10 @@ func TagEmail(c echo.Context) error {
 		})
 	}
 
-	taggedEmail, err := notmuch.TagEmail(messageID, tag)
+	taggedEmail, err := h.store.TagEmail(c.Request().Context(), messageID, tag)
 	if err != nil {
-		return respondNotmuchError(c, "Failed to tag email", err)
+		return respondStoreError(c, "Failed to tag email", err)
 	}
-
 	if taggedEmail == nil {
 		return c.JSON(http.StatusNotFound, map[string]string{
 			"error": "Email not found",

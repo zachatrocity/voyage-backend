@@ -46,7 +46,7 @@ const docTemplate = `{
                 }
             },
             "put": {
-                "description": "Replaces the classifier configuration. Validates input and persists to YAML file.",
+                "description": "Replaces the classifier configuration, persists to YAML, and reclassifies stored emails.",
                 "consumes": [
                     "application/json"
                 ],
@@ -96,7 +96,7 @@ const docTemplate = `{
         },
         "/classifiers/reset": {
             "post": {
-                "description": "Restores the built-in default classifier configuration and persists it to the YAML file.",
+                "description": "Restores the built-in default classifier configuration, persists to YAML, and reclassifies stored emails.",
                 "consumes": [
                     "application/json"
                 ],
@@ -142,7 +142,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Thread ID",
+                        "description": "Message ID",
                         "name": "id",
                         "in": "path",
                         "required": true
@@ -152,7 +152,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/notmuch.EmailResult"
+                            "$ref": "#/definitions/store.EmailResult"
                         }
                     },
                     "400": {
@@ -187,7 +187,7 @@ const docTemplate = `{
         },
         "/email/{id}/content": {
             "get": {
-                "description": "Retrieve full normalized email body by message ID",
+                "description": "Retrieve full normalized email body and sanitized HTML by message ID",
                 "consumes": [
                     "application/json"
                 ],
@@ -211,7 +211,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/notmuch.EmailContentResponse"
+                            "$ref": "#/definitions/store.EmailContentResponse"
                         }
                     },
                     "400": {
@@ -277,7 +277,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/notmuch.EmailResult"
+                            "$ref": "#/definitions/store.EmailResult"
                         }
                     },
                     "400": {
@@ -312,7 +312,7 @@ const docTemplate = `{
         },
         "/email/{id}/trip/{tripId}": {
             "post": {
-                "description": "Remove any existing trip:* tags and apply trip:{tripId} to the email",
+                "description": "Replace any existing trip association on the email and link it to tripId",
                 "consumes": [
                     "application/json"
                 ],
@@ -347,6 +347,15 @@ const docTemplate = `{
                             "$ref": "#/definitions/handlers.associateTripEmailResponse"
                         }
                     },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -368,9 +377,50 @@ const docTemplate = `{
                 }
             }
         },
+        "/emails/travel": {
+            "get": {
+                "description": "Retrieve emails classified into a travel category (non-other), newest first",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "email"
+                ],
+                "summary": "List travel emails",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "50",
+                        "description": "Result limit",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/store.SearchResults"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/health": {
             "get": {
-                "description": "Get the health status of the API and database connection",
+                "description": "Get the health status of the API and SQLite database connection",
                 "consumes": [
                     "application/json"
                 ],
@@ -394,7 +444,7 @@ const docTemplate = `{
         },
         "/search": {
             "get": {
-                "description": "Search for emails using notmuch query",
+                "description": "Search for emails using full-text and structured filters (tag:, from:, subject:, category:, OR, *)",
                 "consumes": [
                     "application/json"
                 ],
@@ -432,7 +482,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/notmuch.SearchResults"
+                            "$ref": "#/definitions/store.SearchResults"
                         }
                     },
                     "400": {
@@ -456,9 +506,64 @@ const docTemplate = `{
                 }
             }
         },
+        "/sync": {
+            "post": {
+                "description": "Triggers an asynchronous IMAP sync across configured accounts",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sync"
+                ],
+                "summary": "Trigger mail sync",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.triggerSyncResponse"
+                        }
+                    },
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.triggerSyncResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/sync/status": {
+            "get": {
+                "description": "Returns live IMAP sync worker status, per-folder cursors, and stored email count",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sync"
+                ],
+                "summary": "Get mail sync status",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.syncStatusResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/trips": {
             "get": {
-                "description": "Get a list of all trips",
+                "description": "Get a list of all trips with live email counts",
                 "consumes": [
                     "application/json"
                 ],
@@ -602,7 +707,7 @@ const docTemplate = `{
         },
         "/trips/{id}/emails": {
             "get": {
-                "description": "Get all emails tagged with a specific trip, sorted chronologically",
+                "description": "Get all emails associated with a specific trip, sorted chronologically",
                 "consumes": [
                     "application/json"
                 ],
@@ -752,6 +857,55 @@ const docTemplate = `{
                 }
             }
         },
+        "handlers.syncStatusResponse": {
+            "type": "object",
+            "properties": {
+                "accounts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/imap.AccountStatus"
+                    }
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "folders": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/store.SyncState"
+                    }
+                },
+                "last_completed_at": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_started_at": {
+                    "type": "string"
+                },
+                "running": {
+                    "type": "boolean"
+                },
+                "total_emails": {
+                    "type": "integer"
+                }
+            }
+        },
+        "handlers.triggerSyncResponse": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string"
+                },
+                "started": {
+                    "type": "boolean"
+                },
+                "status": {
+                    "$ref": "#/definitions/imap.SyncStatus"
+                }
+            }
+        },
         "handlers.tripEmailsResponse": {
             "type": "object",
             "properties": {
@@ -790,7 +944,56 @@ const docTemplate = `{
                 }
             }
         },
-        "notmuch.EmailContentResponse": {
+        "imap.AccountStatus": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string"
+                },
+                "folders": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_sync_at": {
+                    "type": "string"
+                },
+                "messages_synced": {
+                    "type": "integer"
+                }
+            }
+        },
+        "imap.SyncStatus": {
+            "type": "object",
+            "properties": {
+                "accounts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/imap.AccountStatus"
+                    }
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "last_completed_at": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_started_at": {
+                    "type": "string"
+                },
+                "running": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "store.EmailContentResponse": {
             "type": "object",
             "properties": {
                 "body": {
@@ -804,8 +1007,7 @@ const docTemplate = `{
                 }
             }
         },
-        "notmuch.EmailResult": {
-            "description": "Email search result",
+        "store.EmailResult": {
             "type": "object",
             "properties": {
                 "body_preview": {
@@ -815,61 +1017,74 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "date": {
-                    "type": "string",
-                    "example": "2023-01-01T12:00:00Z"
+                    "type": "string"
                 },
                 "filename": {
-                    "type": "string",
-                    "example": "/path/to/email.eml"
+                    "type": "string"
                 },
                 "from": {
-                    "type": "string",
-                    "example": "sender@example.com"
+                    "type": "string"
                 },
                 "message_id": {
-                    "type": "string",
-                    "example": "\u003c12345@example.com\u003e"
+                    "type": "string"
                 },
                 "subject": {
-                    "type": "string",
-                    "example": "Flight Confirmation"
+                    "type": "string"
                 },
                 "tags": {
                     "type": "array",
                     "items": {
                         "type": "string"
-                    },
-                    "example": [
-                        "travel",
-                        "flight"
-                    ]
+                    }
                 },
                 "thread_id": {
-                    "type": "string",
-                    "example": "thread123"
+                    "type": "string"
                 },
                 "trip_id": {
                     "type": "string"
                 }
             }
         },
-        "notmuch.SearchResults": {
-            "description": "Search results containing matching emails",
+        "store.SearchResults": {
             "type": "object",
             "properties": {
                 "count": {
-                    "type": "integer",
-                    "example": 42
+                    "type": "integer"
                 },
                 "query": {
-                    "type": "string",
-                    "example": "subject:flight"
+                    "type": "string"
                 },
                 "results": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/notmuch.EmailResult"
+                        "$ref": "#/definitions/store.EmailResult"
                     }
+                }
+            }
+        },
+        "store.SyncState": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string"
+                },
+                "folder": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_sync_at": {
+                    "type": "string"
+                },
+                "last_uid": {
+                    "type": "integer"
+                },
+                "synced_count": {
+                    "type": "integer"
+                },
+                "uid_validity": {
+                    "type": "integer"
                 }
             }
         }
@@ -883,7 +1098,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/api/v1",
 	Schemes:          []string{},
 	Title:            "Voyage API",
-	Description:      "A self-hosted travel plan aggregator that searches through emails",
+	Description:      "A self-hosted travel plan aggregator backed by SQLite FTS5 and built-in IMAP sync",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

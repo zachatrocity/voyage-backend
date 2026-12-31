@@ -1,10 +1,22 @@
 package handlers
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
-// isLikelyMessageID performs lightweight validation for message-id-like values
-// before calling notmuch APIs. Voyage stores message IDs mostly without angle
-// brackets, so we accept either style as long as they contain an @ and no spaces.
+// decodeMessageIDParam URL-unescapes a path parameter so both raw message IDs
+// (e.g. "abc+1@mail.gmail.com") and percent-encoded ones (e.g. "abc%2B1%40mail.gmail.com") work.
+func decodeMessageIDParam(raw string) string {
+	if decoded, err := url.PathUnescape(raw); err == nil {
+		return decoded
+	}
+	return raw
+}
+
+// isLikelyMessageID performs lightweight validation for message-id-like values.
+// Voyage stores message IDs without angle brackets, so we accept either style
+// as long as they contain an @ and no whitespace.
 func isLikelyMessageID(messageID string) bool {
 	id := strings.TrimSpace(messageID)
 	if id == "" {

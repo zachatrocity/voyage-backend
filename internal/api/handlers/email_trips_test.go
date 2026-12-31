@@ -1,13 +1,15 @@
 package handlers_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/zachatrocity/voyage/internal/api/handlers"
+	"github.com/zachatrocity/voyage/internal/store"
 	"github.com/zachatrocity/voyage/internal/testutil"
-	"github.com/zachatrocity/voyage/internal/trips"
 )
 
 func TestAssociateTripEmail_TripNotFound(t *testing.T) {
@@ -22,17 +24,12 @@ func TestAssociateTripEmail_TripNotFound(t *testing.T) {
 	testutil.AssertJSONKey(t, rec, "error", "trip not found")
 }
 
-func TestAssociateTripEmail_RouteParams(t *testing.T) {
-	// Create a trip so the trip-exists check passes; the notmuch call will
-	// fail because there's no DB, but we can verify the route params are
-	// parsed by checking we get past the 404 trip-not-found check.
-	store, err := trips.NewJSONStore(t.TempDir() + "/trips.json")
-	if err != nil {
-		t.Fatalf("NewJSONStore: %v", err)
+func TestAssociateTripEmail_EmailNotFound(t *testing.T) {
+	s := openTestStore(t)
+	if _, err := s.CreateTrip(context.Background(), "Test Trip", ""); err != nil {
+		t.Fatalf("CreateTrip: %v", err)
 	}
-	svc := trips.NewService(store)
-	svc.CreateTrip("Test Trip", "")
-	h := handlers.NewTripHandler(svc)
+	h := handlers.NewTripHandler(s)
 
 	e := testutil.NewTestEcho()
 	e.POST("/api/v1/email/:id/trip/:tripId", h.AssociateTripEmail)
@@ -40,14 +37,71 @@ func TestAssociateTripEmail_RouteParams(t *testing.T) {
 	req, rec := testutil.NewRequest(http.MethodPost, "/api/v1/email/msg-123@example.invalid/trip/test-trip", nil)
 	e.ServeHTTP(rec, req)
 
-	// We expect a 500 (notmuch DB not available) rather than 404,
-	// proving the route params were parsed correctly and the trip was found.
-	if rec.Code == http.StatusNotFound {
-		var body map[string]string
-		json.Unmarshal(rec.Body.Bytes(), &body)
-		if body["error"] == "trip not found" {
-			t.Error("got trip not found; route param :tripId was not parsed correctly")
-		}
+	testutil.AssertStatus(t, rec, http.StatusNotFound)
+	testutil.AssertJSONKey(t, rec, "error", "email not found")
+}
+
+func TestAssociateAndListTripEmails_EndToEnd(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	if _, err := s.CreateTrip(ctx, "Disney Trip", "Jun 14 - Jun 18"); err != nil {
+		t.Fatalf("CreateTrip: %v", err)
+	}
+	if err := s.UpsertEmail(ctx, store.EmailInput{
+		MessageID: "flight-1@delta.com",
+		Date:      time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC),
+		From:      "Delta <noreply@delta.com>",
+		Subject:   "Flight Confirmation DL-442",
+		Category:  "flight",
+		Tags:      []string{"inbox"},
+	}); err != nil {
+		t.Fatalf("UpsertEmail: %v", err)
+	}
+
+	h := handlers.NewTripHandler(s)
+	e := testutil.NewTestEcho()
+	e.POST("/api/v1/email/:id/trip/:tripId", h.AssociateTripEmail)
+	e.GET("/api/v1/trips/:id/emails", h.ListTripEmails)
+	e.GET("/api/v1/trips", h.ListTrips)
+
+	// Associate email with trip
+	req, rec := testutil.NewRequest(http.MethodPost, "/api/v1/email/flight-1@delta.com/trip/disney-trip", nil)
+	e.ServeHTTP(rec, req)
+	testutil.AssertStatus(t, rec, http.StatusOK)
+	testutil.AssertJSONKey(t, rec, "trip_id", "disney-trip")
+
+	// List trip emails
+	req, rec = testutil.NewRequest(http.MethodGet, "/api/v1/trips/disney-trip/emails", nil)
+	e.ServeHTTP(rec, req)
+	testutil.AssertStatus(t, rec, http.StatusOK)
+
+	var listBody struct {
+		TripID string                   `json:"trip_id"`
+		Emails []handlers.TripEmailItem `json:"emails"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listBody); err != nil {
+		t.Fatalf("decode trip emails: %v", err)
+	}
+	if len(listBody.Emails) != 1 || listBody.Emails[0].MessageID != "flight-1@delta.com" {
+		t.Fatalf("unexpected trip emails: %+v", listBody.Emails)
+	}
+
+	// ListTrips should now reflect live email_count = 1
+	req, rec = testutil.NewRequest(http.MethodGet, "/api/v1/trips", nil)
+	e.ServeHTTP(rec, req)
+	testutil.AssertStatus(t, rec, http.StatusOK)
+
+	var tripsBody struct {
+		Trips []struct {
+			ID         string `json:"id"`
+			EmailCount int    `json:"email_count"`
+		} `json:"trips"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tripsBody); err != nil {
+		t.Fatalf("decode trips: %v", err)
+	}
+	if len(tripsBody.Trips) != 1 || tripsBody.Trips[0].EmailCount != 1 {
+		t.Fatalf("expected live email_count=1, got %+v", tripsBody.Trips)
 	}
 }
 
@@ -61,31 +115,4 @@ func TestListTripEmails_TripNotFound(t *testing.T) {
 
 	testutil.AssertStatus(t, rec, http.StatusNotFound)
 	testutil.AssertJSONKey(t, rec, "error", "trip not found")
-}
-
-func TestListTripEmails_RouteParams(t *testing.T) {
-	// Create a trip so we get past the 404 check
-	store, err := trips.NewJSONStore(t.TempDir() + "/trips.json")
-	if err != nil {
-		t.Fatalf("NewJSONStore: %v", err)
-	}
-	svc := trips.NewService(store)
-	svc.CreateTrip("Test Trip", "")
-	h := handlers.NewTripHandler(svc)
-
-	e := testutil.NewTestEcho()
-	e.GET("/api/v1/trips/:id/emails", h.ListTripEmails)
-
-	req, rec := testutil.NewRequest(http.MethodGet, "/api/v1/trips/test-trip/emails", nil)
-	e.ServeHTTP(rec, req)
-
-	// Should not be 404 "trip not found" — the trip exists, so we get past
-	// the validation and into notmuch (which will 500 without a DB).
-	if rec.Code == http.StatusNotFound {
-		var body map[string]string
-		json.Unmarshal(rec.Body.Bytes(), &body)
-		if body["error"] == "trip not found" {
-			t.Error("got trip not found; route param :id was not parsed correctly")
-		}
-	}
 }

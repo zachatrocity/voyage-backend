@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v4"
-	voyagenotmuch "github.com/zachatrocity/voyage/internal/notmuch"
 )
 
 // associateTripEmailResponse is the JSON shape returned when associating an email with a trip.
@@ -15,7 +14,7 @@ type associateTripEmailResponse struct {
 	Tags      []string `json:"tags" example:"inbox,trip:2026-cruise,travel"`
 }
 
-// TripEmailItem mirrors notmuch.EmailResult for Swagger doc generation.
+// TripEmailItem represents an email associated with a trip.
 // @Description An email associated with a trip
 type TripEmailItem struct {
 	MessageID string   `json:"message_id"`
@@ -35,18 +34,19 @@ type tripEmailsResponse struct {
 
 // AssociateTripEmail godoc
 // @Summary Associate an email with a trip
-// @Description Remove any existing trip:* tags and apply trip:{tripId} to the email
+// @Description Replace any existing trip association on the email and link it to tripId
 // @Tags email,trips
 // @Accept json
 // @Produce json
 // @Param id path string true "Email message ID"
 // @Param tripId path string true "Trip ID"
 // @Success 200 {object} associateTripEmailResponse
+// @Failure 400 {object} map[string]string
 // @Failure 404 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Router /email/{id}/trip/{tripId} [post]
 func (h *TripHandler) AssociateTripEmail(c echo.Context) error {
-	messageID := c.Param("id")
+	messageID := decodeMessageIDParam(c.Param("id"))
 	tripID := c.Param("tripId")
 
 	if !isLikelyMessageID(messageID) {
@@ -55,9 +55,8 @@ func (h *TripHandler) AssociateTripEmail(c echo.Context) error {
 		})
 	}
 
-	// Validate trip exists
-	_, err := h.svc.GetTrip(tripID)
-	if err != nil {
+	ctx := c.Request().Context()
+	if _, err := h.store.GetTrip(ctx, tripID); err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			return c.JSON(http.StatusNotFound, map[string]string{
 				"error": "trip not found",
@@ -68,10 +67,9 @@ func (h *TripHandler) AssociateTripEmail(c echo.Context) error {
 		})
 	}
 
-	// Replace trip tags on the email
-	result, err := voyagenotmuch.ReplaceTripTag(messageID, tripID)
+	result, err := h.store.AssociateEmailTrip(ctx, messageID, tripID)
 	if err != nil {
-		return respondNotmuchError(c, "Failed to update email tags", err)
+		return respondStoreError(c, "Failed to associate email with trip", err)
 	}
 	if result == nil {
 		return c.JSON(http.StatusNotFound, map[string]string{
@@ -88,7 +86,7 @@ func (h *TripHandler) AssociateTripEmail(c echo.Context) error {
 
 // ListTripEmails godoc
 // @Summary List emails for a trip
-// @Description Get all emails tagged with a specific trip, sorted chronologically
+// @Description Get all emails associated with a specific trip, sorted chronologically
 // @Tags email,trips
 // @Accept json
 // @Produce json
@@ -99,10 +97,9 @@ func (h *TripHandler) AssociateTripEmail(c echo.Context) error {
 // @Router /trips/{id}/emails [get]
 func (h *TripHandler) ListTripEmails(c echo.Context) error {
 	tripID := c.Param("id")
+	ctx := c.Request().Context()
 
-	// Validate trip exists
-	_, err := h.svc.GetTrip(tripID)
-	if err != nil {
+	if _, err := h.store.GetTrip(ctx, tripID); err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			return c.JSON(http.StatusNotFound, map[string]string{
 				"error": "trip not found",
@@ -113,18 +110,17 @@ func (h *TripHandler) ListTripEmails(c echo.Context) error {
 		})
 	}
 
-	// Search for emails tagged with this trip
-	results, err := voyagenotmuch.Search("tag:trip:"+tripID, "500", voyagenotmuch.SortOldestFirst)
+	results, err := h.store.ListTripEmails(ctx, tripID)
 	if err != nil {
-		return respondNotmuchError(c, "Failed to search emails", err)
+		return respondStoreError(c, "Failed to list trip emails", err)
 	}
 
-	items := make([]TripEmailItem, 0, len(results.Results))
-	for _, e := range results.Results {
+	items := make([]TripEmailItem, 0, len(results))
+	for _, e := range results {
 		items = append(items, TripEmailItem{
 			MessageID: e.MessageID,
 			ThreadID:  e.ThreadID,
-			Date:      e.Date.Format("2006-01-02T15:04:05Z07:00"),
+			Date:      e.Date.UTC().Format("2006-01-02T15:04:05Z07:00"),
 			From:      e.From,
 			Subject:   e.Subject,
 			Tags:      e.Tags,
