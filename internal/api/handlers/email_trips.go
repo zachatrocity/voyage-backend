@@ -47,7 +47,7 @@ type tripEmailsResponse struct {
 // @Router /email/{id}/trip/{tripId} [post]
 func (h *TripHandler) AssociateTripEmail(c echo.Context) error {
 	messageID := decodeMessageIDParam(c.Param("id"))
-	tripID := c.Param("tripId")
+	tripID := strings.TrimSpace(decodePathParam(c.Param("tripId")))
 
 	if !isLikelyMessageID(messageID) {
 		return c.JSON(http.StatusBadRequest, map[string]string{
@@ -96,7 +96,7 @@ func (h *TripHandler) AssociateTripEmail(c echo.Context) error {
 // @Failure 500 {object} map[string]string
 // @Router /trips/{id}/emails [get]
 func (h *TripHandler) ListTripEmails(c echo.Context) error {
-	tripID := c.Param("id")
+	tripID := strings.TrimSpace(decodePathParam(c.Param("id")))
 	ctx := c.Request().Context()
 
 	if _, err := h.store.GetTrip(ctx, tripID); err != nil {

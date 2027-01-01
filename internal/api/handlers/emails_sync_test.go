@@ -205,3 +205,88 @@ func TestEmailHandlers_PercentEncodedGmailMessageID(t *testing.T) {
 	e.ServeHTTP(rec, req)
 	testutil.AssertStatus(t, rec, http.StatusOK)
 }
+
+func TestEmailHandlers_PercentEncodedTripTagAssociatesEmailAndTimeline(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	trip1, err := s.CreateTrip(ctx, "Summer Cruise 2026", "Jul 10 - Jul 18")
+	if err != nil {
+		t.Fatalf("CreateTrip 1: %v", err)
+	}
+	trip2, err := s.CreateTrip(ctx, "Fall Getaway 2026", "Oct 2 - Oct 6")
+	if err != nil {
+		t.Fatalf("CreateTrip 2: %v", err)
+	}
+
+	msgID := "CALiWgX5+flight@mail.gmail.com"
+	if err := s.UpsertEmail(ctx, store.EmailInput{
+		MessageID: msgID,
+		Date:      time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC),
+		From:      "Delta <no-reply@delta.com>",
+		Subject:   "Flight Confirmation DL-442",
+		Category:  "flight",
+		Tags:      []string{"inbox"},
+	}); err != nil {
+		t.Fatalf("UpsertEmail: %v", err)
+	}
+
+	eh := handlers.NewEmailHandler(s)
+	th := handlers.NewTripHandler(s)
+	e := testutil.NewTestEcho()
+	e.POST("/api/v1/email/:id/tags/:tag", eh.TagEmail)
+	e.GET("/api/v1/trips/:id/emails", th.ListTripEmails)
+	e.GET("/api/v1/trips", th.ListTrips)
+
+	encodedID := url.PathEscape(msgID)
+	// Simulate urlencoding::encode("trip:<id>") which encodes ":" as "%3A"
+	encodedTag := "trip%3A" + trip1.ID
+
+	req, rec := testutil.NewRequest(http.MethodPost, "/api/v1/email/"+encodedID+"/tags/"+encodedTag, nil)
+	e.ServeHTTP(rec, req)
+	testutil.AssertStatus(t, rec, http.StatusOK)
+
+	var tagged store.EmailResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &tagged); err != nil {
+		t.Fatalf("decode tagged email: %v", err)
+	}
+	if tagged.TripID != trip1.ID {
+		t.Fatalf("expected TripID %q, got %q (tags=%v)", trip1.ID, tagged.TripID, tagged.Tags)
+	}
+
+	// Timeline endpoint must now include the tagged email
+	req, rec = testutil.NewRequest(http.MethodGet, "/api/v1/trips/"+trip1.ID+"/emails", nil)
+	e.ServeHTTP(rec, req)
+	testutil.AssertStatus(t, rec, http.StatusOK)
+
+	var timeline struct {
+		TripID string                   `json:"trip_id"`
+		Emails []handlers.TripEmailItem `json:"emails"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &timeline); err != nil {
+		t.Fatalf("decode trip emails: %v", err)
+	}
+	if len(timeline.Emails) != 1 || timeline.Emails[0].MessageID != msgID {
+		t.Fatalf("expected 1 timeline email (%q), got %+v", msgID, timeline.Emails)
+	}
+
+	// Re-tagging to trip2 via percent-encoded tag should move the email from trip1 to trip2
+	req, rec = testutil.NewRequest(http.MethodPost, "/api/v1/email/"+encodedID+"/tags/trip%3A"+trip2.ID, nil)
+	e.ServeHTTP(rec, req)
+	testutil.AssertStatus(t, rec, http.StatusOK)
+
+	trip1Emails, err := s.ListTripEmails(ctx, trip1.ID)
+	if err != nil {
+		t.Fatalf("ListTripEmails trip1: %v", err)
+	}
+	if len(trip1Emails) != 0 {
+		t.Fatalf("expected trip1 to have 0 emails after re-tag, got %d", len(trip1Emails))
+	}
+	trip2Emails, err := s.ListTripEmails(ctx, trip2.ID)
+	if err != nil {
+		t.Fatalf("ListTripEmails trip2: %v", err)
+	}
+	if len(trip2Emails) != 1 || trip2Emails[0].MessageID != msgID {
+		t.Fatalf("expected trip2 to have 1 email (%q), got %+v", msgID, trip2Emails)
+	}
+}

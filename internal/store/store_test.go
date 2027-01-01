@@ -678,3 +678,65 @@ func TestSeedDemoDataIdempotent(t *testing.T) {
 		t.Fatalf("expected CountEmails=7 after idempotent seed, got (%d, %v)", count2, err)
 	}
 }
+
+func TestRepairEncodedTripTagsOnReopen(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "voyage.db")
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	trip, err := s.CreateTrip(ctx, "Japan 2026", "Nov 1 - Nov 12")
+	if err != nil {
+		t.Fatalf("CreateTrip: %v", err)
+	}
+	if err := s.UpsertEmail(ctx, EmailInput{
+		MessageID: "ana-1@ana.co.jp",
+		Date:      time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC),
+		From:      "ANA <noreply@ana.co.jp>",
+		Subject:   "ANA Flight Confirmation NH-105",
+		Category:  "flight",
+		Tags:      []string{"inbox"},
+	}); err != nil {
+		t.Fatalf("UpsertEmail: %v", err)
+	}
+
+	// Simulate legacy broken tag stored before URL-unescaping fix.
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO email_tags (message_id, tag) VALUES (?, ?)`, "ana-1@ana.co.jp", "trip%3A"+trip.ID); err != nil {
+		t.Fatalf("insert broken tag: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Reopen store; migration should repair the encoded tag and backfill emails.trip_id.
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("re-Open: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+
+	got, err := s2.GetEmail(ctx, "ana-1@ana.co.jp")
+	if err != nil || got == nil {
+		t.Fatalf("GetEmail after repair: got=%v err=%v", got, err)
+	}
+	if got.TripID != trip.ID {
+		t.Fatalf("expected repaired TripID %q, got %q (tags=%v)", trip.ID, got.TripID, got.Tags)
+	}
+	if !slices.Contains(got.Tags, "trip:"+trip.ID) {
+		t.Fatalf("expected repaired tag %q in %v", "trip:"+trip.ID, got.Tags)
+	}
+	if slices.Contains(got.Tags, "trip%3A"+trip.ID) {
+		t.Fatalf("expected encoded tag to be removed, still in %v", got.Tags)
+	}
+
+	tripEmails, err := s2.ListTripEmails(ctx, trip.ID)
+	if err != nil {
+		t.Fatalf("ListTripEmails: %v", err)
+	}
+	if len(tripEmails) != 1 || tripEmails[0].MessageID != "ana-1@ana.co.jp" {
+		t.Fatalf("expected 1 repaired trip email, got %+v", tripEmails)
+	}
+}
