@@ -127,7 +127,7 @@ func (h *TripHandler) CreateTrip(c echo.Context) error {
 // @Failure 500 {object} map[string]string
 // @Router /trips/{id} [delete]
 func (h *TripHandler) DeleteTrip(c echo.Context) error {
-	id := strings.TrimSpace(c.Param("id"))
+	id := strings.TrimSpace(decodePathParam(c.Param("id")))
 	if id == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{
 			"error": "id is required",

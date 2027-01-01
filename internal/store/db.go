@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,7 +144,80 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migration %d failed: %w", i+1, err)
 		}
 	}
+	if err := s.repairEncodedTripTags(); err != nil {
+		return fmt.Errorf("repair encoded trip tags: %w", err)
+	}
 	return nil
+}
+
+// repairEncodedTripTags fixes legacy email_tags rows stored with a percent-encoded
+// colon (e.g. "trip%3Amy-trip") by decoding them to "trip:<id>" and backfilling
+// emails.trip_id when the referenced trip exists and the email has no trip_id yet.
+func (s *Store) repairEncodedTripTags() error {
+	rows, err := s.db.Query(`SELECT message_id, tag FROM email_tags WHERE lower(tag) LIKE 'trip\%3a%' ESCAPE '\'`)
+	if err != nil {
+		return err
+	}
+
+	type encodedRow struct {
+		messageID string
+		rawTag    string
+	}
+	var toFix []encodedRow
+	for rows.Next() {
+		var r encodedRow
+		if err := rows.Scan(&r.messageID, &r.rawTag); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		toFix = append(toFix, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(toFix) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, r := range toFix {
+		decoded, err := url.PathUnescape(r.rawTag)
+		if err != nil || !strings.HasPrefix(decoded, "trip:") {
+			continue
+		}
+		tripID := strings.TrimSpace(strings.TrimPrefix(decoded, "trip:"))
+		if tripID == "" {
+			continue
+		}
+		cleanTag := "trip:" + tripID
+
+		if _, err := tx.Exec(`DELETE FROM email_tags WHERE message_id = ? AND tag = ?`, r.messageID, r.rawTag); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO email_tags (message_id, tag) VALUES (?, ?)`, r.messageID, cleanTag); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`
+			UPDATE emails
+			SET trip_id = ?
+			WHERE message_id = ?
+			  AND (trip_id IS NULL OR trip_id = '')
+			  AND EXISTS (SELECT 1 FROM trips WHERE id = ?)
+		`, tripID, r.messageID, tripID); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 // Ping verifies that the SQLite database connection is alive.

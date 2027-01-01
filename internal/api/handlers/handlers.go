@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -219,7 +220,7 @@ func (h *EmailHandler) TagEmail(c echo.Context) error {
 		})
 	}
 
-	tag := c.Param("tag")
+	tag := strings.TrimSpace(decodePathParam(c.Param("tag")))
 	if tag == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{
 			"error": "tag is required",
