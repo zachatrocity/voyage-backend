@@ -20,6 +20,7 @@ const (
 	CategoryCarRental Category = "car_rental"
 	CategoryCruise    Category = "cruise"
 	CategoryActivity  Category = "activity"
+	CategoryTransport Category = "transport"
 	CategoryOther     Category = "other"
 )
 
@@ -35,7 +36,7 @@ type ClassifiersConfig struct {
 	CategoryTitles map[string]string       `json:"category_titles,omitempty" yaml:"category_titles,omitempty"`
 }
 
-var categoryPriority = []string{"cruise", "car_rental", "hotel", "activity", "flight"}
+var categoryPriority = []string{"cruise", "transport", "car_rental", "hotel", "activity", "flight"}
 
 func defaultCategoryTitles() map[string]string {
 	return map[string]string{
@@ -44,6 +45,7 @@ func defaultCategoryTitles() map[string]string {
 		"car_rental": "Car Rental 🚗",
 		"cruise":     "Cruises 🚢",
 		"activity":   "Activities 🎟️",
+		"transport":  "Transport 🚕",
 		"other":      "Other 📧",
 	}
 }
@@ -53,7 +55,7 @@ var defaultConfig = ClassifiersConfig{
 	Categories: map[string]CategoryRule{
 		"flight": {
 			Domains:         []string{"delta.com", "united.com", "aa.com", "southwest.com", "alaskaair.com", "spirit.com", "jetblue.com", "frontier.com"},
-			SubjectKeywords: []string{"flight", "eticket", "e-ticket", "boarding", "confirmation", "departing", "arrives", "itinerary"},
+			SubjectKeywords: []string{"flight", "eticket", "e-ticket", "boarding", "departing", "arrives", "itinerary"},
 		},
 		"hotel": {
 			Domains:         []string{"marriott.com", "hilton.com", "hyatt.com", "airbnb.com", "vrbo.com", "booking.com", "expedia.com", "ihg.com"},
@@ -68,8 +70,12 @@ var defaultConfig = ClassifiersConfig{
 			SubjectKeywords: []string{"rental", "pick-up", "vehicle", "car reservation", "pickup"},
 		},
 		"activity": {
-			Domains:         []string{"disney.com", "universalorlando.com", "ticketmaster.com", "viator.com", "getyourguide.com"},
+			Domains:         []string{"disney.com", "disneyonline.com", "universalorlando.com", "ticketmaster.com", "viator.com", "getyourguide.com"},
 			SubjectKeywords: []string{"ticket", "admission", "park", "tour", "experience", "booking"},
+		},
+		"transport": {
+			Domains:         []string{"uber.com", "lyft.com", "amtrak.com", "brightline.com", "rome2rio.com"},
+			SubjectKeywords: []string{"uber", "lyft", "rideshare", "ride receipt", "shuttle", "airport transfer", "train ticket"},
 		},
 	},
 }
@@ -314,14 +320,57 @@ func WriteDefaultConfig() (ClassifiersConfig, error) {
 
 // extractDomain returns the domain portion of an email address (lowercased).
 func extractDomain(from string) string {
+	from = strings.TrimSpace(from)
 	if idx := strings.LastIndex(from, "<"); idx != -1 {
 		from = from[idx+1:]
-		from = strings.TrimRight(from, ">")
+		if end := strings.Index(from, ">"); end != -1 {
+			from = from[:end]
+		}
 	}
 	if at := strings.LastIndex(from, "@"); at != -1 {
-		return strings.ToLower(from[at+1:])
+		return strings.ToLower(strings.TrimSpace(from[at+1:]))
 	}
-	return strings.ToLower(from)
+	return strings.ToLower(strings.TrimSpace(from))
+}
+
+func matchesDomain(senderDomain, ruleDomain string) bool {
+	if senderDomain == "" || ruleDomain == "" {
+		return false
+	}
+	return senderDomain == ruleDomain || strings.HasSuffix(senderDomain, "."+ruleDomain)
+}
+
+func isWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// matchesKeyword checks whether lowerKeyword appears in lowerText on word boundaries
+// (allowing a trailing plural 's' so e.g. "ticket" matches "tickets", while rejecting
+// unrelated substrings such as "airport" matching "port" or "shipped" matching "ship").
+func matchesKeyword(lowerText, lowerKeyword string) bool {
+	if lowerKeyword == "" {
+		return false
+	}
+	offset := 0
+	for offset < len(lowerText) {
+		idx := strings.Index(lowerText[offset:], lowerKeyword)
+		if idx == -1 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(lowerKeyword)
+
+		leftOK := start == 0 || !isWordByte(lowerText[start-1])
+		rightOK := end == len(lowerText) || !isWordByte(lowerText[end])
+		if !rightOK && lowerText[end] == 's' && (end+1 == len(lowerText) || !isWordByte(lowerText[end+1])) {
+			rightOK = true
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
 }
 
 // DetectCategory classifies an email based on the sender domain and subject line.
@@ -336,7 +385,7 @@ func DetectCategory(subject, from string) Category {
 			continue
 		}
 		for _, d := range rule.Domains {
-			if strings.ToLower(d) == domain {
+			if matchesDomain(domain, strings.ToLower(d)) {
 				return Category(cat)
 			}
 		}
@@ -349,7 +398,7 @@ func DetectCategory(subject, from string) Category {
 			continue
 		}
 		for _, kw := range rule.SubjectKeywords {
-			if strings.Contains(lowerSubject, strings.ToLower(kw)) {
+			if matchesKeyword(lowerSubject, strings.ToLower(kw)) {
 				return Category(cat)
 			}
 		}

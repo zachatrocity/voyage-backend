@@ -6,6 +6,7 @@ category_titles:
   cruise: "Cruises 🚢"
   car_rental: "Car Rental 🚗"
   activity: "Activities 🎟️"
+  transport: "Transport 🚕"
   other: "Other 📧"
 categories:
   flight:
@@ -23,7 +24,6 @@ categories:
       - eticket
       - e-ticket
       - boarding
-      - confirmation
       - departing
       - arrives
       - itinerary
@@ -77,6 +77,7 @@ categories:
   activity:
     domains:
       - disney.com
+      - disneyonline.com
       - universalorlando.com
       - ticketmaster.com
       - viator.com
@@ -88,3 +89,18 @@ categories:
       - tour
       - experience
       - booking
+  transport:
+    domains:
+      - uber.com
+      - lyft.com
+      - amtrak.com
+      - brightline.com
+      - rome2rio.com
+    subject_keywords:
+      - uber
+      - lyft
+      - rideshare
+      - ride receipt
+      - shuttle
+      - airport transfer
+      - train ticket

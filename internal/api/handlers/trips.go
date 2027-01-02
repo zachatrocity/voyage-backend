@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v4"
+	"github.com/zachatrocity/voyage/internal/extractor"
 	"github.com/zachatrocity/voyage/internal/store"
 )
 
@@ -20,12 +21,17 @@ func NewTripHandler(s *store.Store) *TripHandler {
 
 // tripResponse is the JSON shape returned for a single trip.
 type tripResponse struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	DateRange      string `json:"date_range"`
-	EmailCount     int    `json:"email_count"`
-	ConfirmedCount int    `json:"confirmed_count"`
-	CreatedAt      string `json:"created_at"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	DateRange      string   `json:"date_range"`
+	EmailCount     int      `json:"email_count"`
+	ConfirmedCount int      `json:"confirmed_count"`
+	CreatedAt      string   `json:"created_at"`
+	Route          string   `json:"route,omitempty"`
+	TravelerCount  int      `json:"traveler_count,omitempty"`
+	Categories     []string `json:"categories,omitempty"`
+	StartDate      string   `json:"start_date,omitempty"`
+	EndDate        string   `json:"end_date,omitempty"`
 }
 
 func toTripResponse(t *store.TripRecord) tripResponse {
@@ -41,7 +47,7 @@ func toTripResponse(t *store.TripRecord) tripResponse {
 
 // ListTrips godoc
 // @Summary List all trips
-// @Description Get a list of all trips with live email counts
+// @Description Get a list of all trips with live email counts and lightweight travel summaries
 // @Tags trips
 // @Accept json
 // @Produce json
@@ -49,7 +55,8 @@ func toTripResponse(t *store.TripRecord) tripResponse {
 // @Failure 500 {object} map[string]string
 // @Router /trips [get]
 func (h *TripHandler) ListTrips(c echo.Context) error {
-	list, err := h.store.ListTrips(c.Request().Context())
+	ctx := c.Request().Context()
+	list, err := h.store.ListTrips(ctx)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{
 			"error": "Failed to list trips: " + err.Error(),
@@ -57,7 +64,33 @@ func (h *TripHandler) ListTrips(c echo.Context) error {
 	}
 	resp := make([]tripResponse, len(list))
 	for i, t := range list {
-		resp[i] = toTripResponse(t)
+		item := toTripResponse(t)
+		if t.EmailCount > 0 {
+			emails, err := h.store.ListTripEmailsFull(ctx, t.ID)
+			if err != nil {
+				return c.JSON(http.StatusInternalServerError, map[string]string{
+					"error": "Failed to summarize trip emails: " + err.Error(),
+				})
+			}
+			if len(emails) > 0 {
+				inputs := make([]extractor.TripEmailSummaryInput, 0, len(emails))
+				for _, e := range emails {
+					cat, details := extractTripEmail(e)
+					inputs = append(inputs, extractor.TripEmailSummaryInput{
+						MessageID: e.MessageID,
+						Category:  cat,
+						Details:   details,
+					})
+				}
+				summary := extractor.BuildTripSummary(inputs)
+				item.Route = summary.Route
+				item.TravelerCount = summary.TravelerCount
+				item.Categories = summary.Categories
+				item.StartDate = summary.StartDate
+				item.EndDate = summary.EndDate
+			}
+		}
+		resp[i] = item
 	}
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"trips": resp,

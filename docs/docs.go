@@ -563,7 +563,7 @@ const docTemplate = `{
         },
         "/trips": {
             "get": {
-                "description": "Get a list of all trips with live email counts",
+                "description": "Get a list of all trips with live email counts and lightweight travel summaries",
                 "consumes": [
                     "application/json"
                 ],
@@ -707,7 +707,7 @@ const docTemplate = `{
         },
         "/trips/{id}/emails": {
             "get": {
-                "description": "Get all emails associated with a specific trip, sorted chronologically",
+                "description": "Get all emails associated with a specific trip, enriched with extracted travel metadata and sorted chronologically by event date",
                 "consumes": [
                     "application/json"
                 ],
@@ -792,11 +792,371 @@ const docTemplate = `{
                 }
             }
         },
+        "extractor.ActivityDetails": {
+            "type": "object",
+            "properties": {
+                "date": {
+                    "type": "string"
+                },
+                "end_date": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "quantity": {
+                    "type": "integer"
+                },
+                "ticket_type": {
+                    "type": "string"
+                },
+                "time": {
+                    "type": "string"
+                },
+                "venue": {
+                    "type": "string"
+                }
+            }
+        },
+        "extractor.CarRentalDetails": {
+            "type": "object",
+            "properties": {
+                "company": {
+                    "type": "string"
+                },
+                "pickup_date": {
+                    "type": "string"
+                },
+                "pickup_location": {
+                    "type": "string"
+                },
+                "pickup_time": {
+                    "type": "string"
+                },
+                "return_date": {
+                    "type": "string"
+                },
+                "return_time": {
+                    "type": "string"
+                },
+                "vehicle_class": {
+                    "type": "string"
+                }
+            }
+        },
+        "extractor.ConfirmationEntry": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string"
+                },
+                "code": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "message_id": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                }
+            }
+        },
+        "extractor.CruiseDetails": {
+            "type": "object",
+            "properties": {
+                "cruise_line": {
+                    "type": "string"
+                },
+                "departure_date": {
+                    "type": "string"
+                },
+                "embarkation_port": {
+                    "type": "string"
+                },
+                "return_date": {
+                    "type": "string"
+                },
+                "ship_name": {
+                    "type": "string"
+                },
+                "stateroom": {
+                    "type": "string"
+                }
+            }
+        },
+        "extractor.FlightSegment": {
+            "type": "object",
+            "properties": {
+                "airline": {
+                    "type": "string"
+                },
+                "arrival_airport": {
+                    "type": "string"
+                },
+                "arrival_city": {
+                    "type": "string"
+                },
+                "arrival_date": {
+                    "type": "string"
+                },
+                "arrival_time": {
+                    "type": "string"
+                },
+                "departure_airport": {
+                    "type": "string"
+                },
+                "departure_city": {
+                    "type": "string"
+                },
+                "departure_date": {
+                    "type": "string"
+                },
+                "departure_time": {
+                    "type": "string"
+                },
+                "duration": {
+                    "type": "string"
+                },
+                "flight_number": {
+                    "type": "string"
+                },
+                "seat": {
+                    "type": "string"
+                }
+            }
+        },
+        "extractor.HotelDetails": {
+            "type": "object",
+            "properties": {
+                "address": {
+                    "type": "string"
+                },
+                "check_in_date": {
+                    "type": "string"
+                },
+                "check_in_time": {
+                    "type": "string"
+                },
+                "check_out_date": {
+                    "type": "string"
+                },
+                "check_out_time": {
+                    "type": "string"
+                },
+                "nights": {
+                    "type": "integer"
+                },
+                "property_name": {
+                    "type": "string"
+                },
+                "room_type": {
+                    "type": "string"
+                }
+            }
+        },
+        "extractor.TransportDetails": {
+            "type": "object",
+            "properties": {
+                "date": {
+                    "type": "string"
+                },
+                "dropoff_location": {
+                    "type": "string"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "pickup_location": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "time": {
+                    "type": "string"
+                }
+            }
+        },
+        "extractor.TravelDetails": {
+            "type": "object",
+            "properties": {
+                "activity": {
+                    "$ref": "#/definitions/extractor.ActivityDetails"
+                },
+                "car_rental": {
+                    "$ref": "#/definitions/extractor.CarRentalDetails"
+                },
+                "category_hint": {
+                    "type": "string"
+                },
+                "confirmation_code": {
+                    "type": "string"
+                },
+                "cruise": {
+                    "$ref": "#/definitions/extractor.CruiseDetails"
+                },
+                "date_source": {
+                    "type": "string"
+                },
+                "event_date": {
+                    "type": "string"
+                },
+                "event_end_date": {
+                    "type": "string"
+                },
+                "event_time": {
+                    "type": "string"
+                },
+                "flights": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/extractor.FlightSegment"
+                    }
+                },
+                "hotel": {
+                    "$ref": "#/definitions/extractor.HotelDetails"
+                },
+                "location": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "subtitle": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "transport": {
+                    "$ref": "#/definitions/extractor.TransportDetails"
+                },
+                "travelers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "extractor.TripSummary": {
+            "type": "object",
+            "properties": {
+                "activities": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/extractor.ActivityDetails"
+                    }
+                },
+                "airline_summary": {
+                    "type": "string"
+                },
+                "car_rentals": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/extractor.CarRentalDetails"
+                    }
+                },
+                "categories": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "confirmations": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/extractor.ConfirmationEntry"
+                    }
+                },
+                "cruises": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/extractor.CruiseDetails"
+                    }
+                },
+                "dest_city": {
+                    "type": "string"
+                },
+                "dest_code": {
+                    "type": "string"
+                },
+                "end_date": {
+                    "type": "string"
+                },
+                "flights": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/extractor.FlightSegment"
+                    }
+                },
+                "nights": {
+                    "type": "integer"
+                },
+                "origin_city": {
+                    "type": "string"
+                },
+                "origin_code": {
+                    "type": "string"
+                },
+                "route": {
+                    "type": "string"
+                },
+                "start_date": {
+                    "type": "string"
+                },
+                "stays": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/extractor.HotelDetails"
+                    }
+                },
+                "transports": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/extractor.TransportDetails"
+                    }
+                },
+                "traveler_count": {
+                    "type": "integer"
+                },
+                "travelers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "handlers.TripEmailItem": {
             "description": "An email associated with a trip",
             "type": "object",
             "properties": {
+                "body_preview": {
+                    "type": "string"
+                },
+                "category": {
+                    "type": "string"
+                },
+                "confirmation_code": {
+                    "type": "string"
+                },
                 "date": {
+                    "type": "string"
+                },
+                "date_source": {
+                    "type": "string"
+                },
+                "event_date": {
+                    "type": "string"
+                },
+                "event_end_date": {
+                    "type": "string"
+                },
+                "event_time": {
                     "type": "string"
                 },
                 "filename": {
@@ -819,6 +1179,9 @@ const docTemplate = `{
                 },
                 "thread_id": {
                     "type": "string"
+                },
+                "travel_details": {
+                    "$ref": "#/definitions/extractor.TravelDetails"
                 }
             }
         },
@@ -915,6 +1278,9 @@ const docTemplate = `{
                         "$ref": "#/definitions/handlers.TripEmailItem"
                     }
                 },
+                "summary": {
+                    "$ref": "#/definitions/extractor.TripSummary"
+                },
                 "trip_id": {
                     "type": "string",
                     "example": "2026-cruise"
@@ -924,6 +1290,12 @@ const docTemplate = `{
         "handlers.tripResponse": {
             "type": "object",
             "properties": {
+                "categories": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "confirmed_count": {
                     "type": "integer"
                 },
@@ -936,11 +1308,23 @@ const docTemplate = `{
                 "email_count": {
                     "type": "integer"
                 },
+                "end_date": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "string"
                 },
                 "name": {
                     "type": "string"
+                },
+                "route": {
+                    "type": "string"
+                },
+                "start_date": {
+                    "type": "string"
+                },
+                "traveler_count": {
+                    "type": "integer"
                 }
             }
         },

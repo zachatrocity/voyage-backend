@@ -22,10 +22,247 @@ definitions:
           type: string
         type: object
     type: object
+  extractor.ActivityDetails:
+    properties:
+      date:
+        type: string
+      end_date:
+        type: string
+      name:
+        type: string
+      quantity:
+        type: integer
+      ticket_type:
+        type: string
+      time:
+        type: string
+      venue:
+        type: string
+    type: object
+  extractor.CarRentalDetails:
+    properties:
+      company:
+        type: string
+      pickup_date:
+        type: string
+      pickup_location:
+        type: string
+      pickup_time:
+        type: string
+      return_date:
+        type: string
+      return_time:
+        type: string
+      vehicle_class:
+        type: string
+    type: object
+  extractor.ConfirmationEntry:
+    properties:
+      category:
+        type: string
+      code:
+        type: string
+      label:
+        type: string
+      message_id:
+        type: string
+      provider:
+        type: string
+    type: object
+  extractor.CruiseDetails:
+    properties:
+      cruise_line:
+        type: string
+      departure_date:
+        type: string
+      embarkation_port:
+        type: string
+      return_date:
+        type: string
+      ship_name:
+        type: string
+      stateroom:
+        type: string
+    type: object
+  extractor.FlightSegment:
+    properties:
+      airline:
+        type: string
+      arrival_airport:
+        type: string
+      arrival_city:
+        type: string
+      arrival_date:
+        type: string
+      arrival_time:
+        type: string
+      departure_airport:
+        type: string
+      departure_city:
+        type: string
+      departure_date:
+        type: string
+      departure_time:
+        type: string
+      duration:
+        type: string
+      flight_number:
+        type: string
+      seat:
+        type: string
+    type: object
+  extractor.HotelDetails:
+    properties:
+      address:
+        type: string
+      check_in_date:
+        type: string
+      check_in_time:
+        type: string
+      check_out_date:
+        type: string
+      check_out_time:
+        type: string
+      nights:
+        type: integer
+      property_name:
+        type: string
+      room_type:
+        type: string
+    type: object
+  extractor.TransportDetails:
+    properties:
+      date:
+        type: string
+      dropoff_location:
+        type: string
+      mode:
+        type: string
+      pickup_location:
+        type: string
+      provider:
+        type: string
+      time:
+        type: string
+    type: object
+  extractor.TravelDetails:
+    properties:
+      activity:
+        $ref: '#/definitions/extractor.ActivityDetails'
+      car_rental:
+        $ref: '#/definitions/extractor.CarRentalDetails'
+      category_hint:
+        type: string
+      confirmation_code:
+        type: string
+      cruise:
+        $ref: '#/definitions/extractor.CruiseDetails'
+      date_source:
+        type: string
+      event_date:
+        type: string
+      event_end_date:
+        type: string
+      event_time:
+        type: string
+      flights:
+        items:
+          $ref: '#/definitions/extractor.FlightSegment'
+        type: array
+      hotel:
+        $ref: '#/definitions/extractor.HotelDetails'
+      location:
+        type: string
+      provider:
+        type: string
+      subtitle:
+        type: string
+      title:
+        type: string
+      transport:
+        $ref: '#/definitions/extractor.TransportDetails'
+      travelers:
+        items:
+          type: string
+        type: array
+    type: object
+  extractor.TripSummary:
+    properties:
+      activities:
+        items:
+          $ref: '#/definitions/extractor.ActivityDetails'
+        type: array
+      airline_summary:
+        type: string
+      car_rentals:
+        items:
+          $ref: '#/definitions/extractor.CarRentalDetails'
+        type: array
+      categories:
+        items:
+          type: string
+        type: array
+      confirmations:
+        items:
+          $ref: '#/definitions/extractor.ConfirmationEntry'
+        type: array
+      cruises:
+        items:
+          $ref: '#/definitions/extractor.CruiseDetails'
+        type: array
+      dest_city:
+        type: string
+      dest_code:
+        type: string
+      end_date:
+        type: string
+      flights:
+        items:
+          $ref: '#/definitions/extractor.FlightSegment'
+        type: array
+      nights:
+        type: integer
+      origin_city:
+        type: string
+      origin_code:
+        type: string
+      route:
+        type: string
+      start_date:
+        type: string
+      stays:
+        items:
+          $ref: '#/definitions/extractor.HotelDetails'
+        type: array
+      transports:
+        items:
+          $ref: '#/definitions/extractor.TransportDetails'
+        type: array
+      traveler_count:
+        type: integer
+      travelers:
+        items:
+          type: string
+        type: array
+    type: object
   handlers.TripEmailItem:
     description: An email associated with a trip
     properties:
+      body_preview:
+        type: string
+      category:
+        type: string
+      confirmation_code:
+        type: string
       date:
+        type: string
+      date_source:
+        type: string
+      event_date:
+        type: string
+      event_end_date:
+        type: string
+      event_time:
         type: string
       filename:
         type: string
@@ -41,6 +278,8 @@ definitions:
         type: array
       thread_id:
         type: string
+      travel_details:
+        $ref: '#/definitions/extractor.TravelDetails'
     type: object
   handlers.associateTripEmailResponse:
     properties:
@@ -104,12 +343,18 @@ definitions:
         items:
           $ref: '#/definitions/handlers.TripEmailItem'
         type: array
+      summary:
+        $ref: '#/definitions/extractor.TripSummary'
       trip_id:
         example: 2026-cruise
         type: string
     type: object
   handlers.tripResponse:
     properties:
+      categories:
+        items:
+          type: string
+        type: array
       confirmed_count:
         type: integer
       created_at:
@@ -118,10 +363,18 @@ definitions:
         type: string
       email_count:
         type: integer
+      end_date:
+        type: string
       id:
         type: string
       name:
         type: string
+      route:
+        type: string
+      start_date:
+        type: string
+      traveler_count:
+        type: integer
     type: object
   imap.AccountStatus:
     properties:
@@ -600,7 +853,8 @@ paths:
     get:
       consumes:
       - application/json
-      description: Get a list of all trips with live email counts
+      description: Get a list of all trips with live email counts and lightweight
+        travel summaries
       produces:
       - application/json
       responses:
@@ -695,7 +949,8 @@ paths:
     get:
       consumes:
       - application/json
-      description: Get all emails associated with a specific trip, sorted chronologically
+      description: Get all emails associated with a specific trip, enriched with extracted
+        travel metadata and sorted chronologically by event date
       parameters:
       - description: Trip ID
         in: path
