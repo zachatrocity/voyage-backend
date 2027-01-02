@@ -33,6 +33,14 @@ type EmailContentResponse struct {
 	HTMLBody  string `json:"html_body,omitempty"`
 }
 
+// EmailFull represents an email metadata record along with its full plain-text
+// and HTML bodies for on-read structured travel extraction.
+type EmailFull struct {
+	EmailResult
+	BodyText string
+	BodyHTML string
+}
+
 // SearchResults represents the results of an email search query.
 type SearchResults struct {
 	Query   string        `json:"query"`

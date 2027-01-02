@@ -184,3 +184,90 @@ func (s *Store) ListTripEmails(ctx context.Context, tripID string) ([]EmailResul
 
 	return collectEmailRows(ctx, s.db, rows)
 }
+
+// ListTripEmailsFull returns all emails associated with tripID including their full
+// body_text and body_html for on-read structured travel extraction.
+func (s *Store) ListTripEmailsFull(ctx context.Context, tripID string) ([]EmailFull, error) {
+	tripID = strings.TrimSpace(tripID)
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT e.message_id, e.thread_id, e.date_unix, e.date_rfc3339, e.from_addr, e.subject, e.body_preview, e.category, e.trip_id, e.body_text, e.body_html
+		FROM emails e
+		WHERE e.trip_id = ?
+		   OR EXISTS (
+		       SELECT 1 FROM email_tags et
+		       WHERE et.message_id = e.message_id AND et.tag = ?
+		   )
+		ORDER BY e.date_unix ASC, e.rowid ASC
+	`, tripID, "trip:"+tripID)
+	if err != nil {
+		return nil, fmt.Errorf("list full trip emails for %q: %w", tripID, err)
+	}
+
+	results := []EmailFull{}
+	msgIDs := []string{}
+
+	for rows.Next() {
+		var (
+			item        EmailFull
+			dateUnix    int64
+			dateRFC3339 string
+			tripIDCol   sql.NullString
+		)
+		if err := rows.Scan(
+			&item.MessageID,
+			&item.ThreadID,
+			&dateUnix,
+			&dateRFC3339,
+			&item.From,
+			&item.Subject,
+			&item.BodyPreview,
+			&item.Category,
+			&tripIDCol,
+			&item.BodyText,
+			&item.BodyHTML,
+		); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan full trip email row: %w", err)
+		}
+		item.Date = parseStoredDate(dateRFC3339, dateUnix)
+		item.Tags = []string{}
+		if tripIDCol.Valid {
+			item.TripID = tripIDCol.String
+		}
+		results = append(results, item)
+		msgIDs = append(msgIDs, item.MessageID)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate full trip email rows: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close full trip email rows: %w", err)
+	}
+
+	if len(msgIDs) == 0 {
+		return results, nil
+	}
+
+	tagsMap, err := loadTagsForMessages(ctx, s.db, msgIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range results {
+		if tags, ok := tagsMap[results[i].MessageID]; ok && tags != nil {
+			results[i].Tags = tags
+		}
+		if results[i].TripID == "" {
+			for _, t := range results[i].Tags {
+				if strings.HasPrefix(t, "trip:") {
+					results[i].TripID = strings.TrimPrefix(t, "trip:")
+					break
+				}
+			}
+		}
+	}
+
+	return results, nil
+}
